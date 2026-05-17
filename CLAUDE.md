@@ -1,4 +1,6 @@
-# CLAUDE.md — caveman
+# CLAUDE.md
+
+This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
 
 ## README is a product artifact
 
@@ -47,22 +49,63 @@ Overwritten by CI on push to main when sources change. Edits here lost.
 | `.cursor/skills/caveman/SKILL.md` | `skills/caveman/SKILL.md` |
 | `.windsurf/skills/caveman/SKILL.md` | `skills/caveman/SKILL.md` |
 | `caveman.skill` | ZIP of `skills/caveman/` directory |
+| `plugins/caveman/skills/compress/SKILL.md` | `caveman-compress/SKILL.md` (CI renames `name:` to `compress`, rewrites script-path instructions) |
+| `plugins/caveman/skills/compress/scripts/` | `caveman-compress/scripts/` (copied verbatim, `__pycache__` stripped) |
 | `.clinerules/caveman.md` | `rules/caveman-activate.md` |
 | `.github/copilot-instructions.md` | `rules/caveman-activate.md` |
 | `.cursor/rules/caveman.mdc` | `rules/caveman-activate.md` + Cursor frontmatter |
 | `.windsurf/rules/caveman.md` | `rules/caveman-activate.md` + Windsurf frontmatter |
 
+`skills/compress/` is a symlink to `caveman-compress/` — touch the real directory, symlink follow.
+
+---
+
+## Common commands
+
+```bash
+# Hook script unit tests (Python stdlib, no deps)
+python3 -m unittest tests/test_hooks.py -v
+
+# Local pre-PR sanity check — verifies synced files match sources, ZIP payload, plugin manifests
+python3 tests/verify_repo.py
+
+# Compress-tool eyeball fixtures (pairs of original.md + compressed .md to compare visually)
+ls tests/caveman-compress/
+
+# Regenerate eval snapshot (needs `claude` CLI authenticated)
+uv run python evals/llm_run.py
+# Read snapshot offline (no API key, CI uses this)
+uv run --with tiktoken python evals/measure.py
+
+# Regenerate benchmark numbers (needs ANTHROPIC_API_KEY in .env.local)
+uv run python benchmarks/run.py
+
+# Run caveman-compress on a memory file (writes backup to FILE.original.md)
+cd caveman-compress && python3 -m scripts <absolute_filepath>
+
+# Standalone hook install / uninstall (no plugin needed)
+bash hooks/install.sh        # macOS / Linux / WSL
+bash hooks/uninstall.sh
+```
+
+No build step. No package manager lockfile. Hooks are vanilla Node.js scripts run by Claude Code directly.
+
 ---
 
 ## CI sync workflow
 
-`.github/workflows/sync-skill.yml` triggers on main push when `skills/caveman/SKILL.md` or `rules/caveman-activate.md` changes.
+`.github/workflows/sync-skill.yml` triggers on main push when any of these change:
+- `skills/caveman/SKILL.md`
+- `rules/caveman-activate.md`
+- `caveman-compress/SKILL.md`
+- `caveman-compress/scripts/**`
 
 What it does:
 1. Copies `skills/caveman/SKILL.md` to all agent-specific SKILL.md locations
-2. Rebuilds `caveman.skill` as a ZIP of `skills/caveman/`
-3. Rebuilds all agent rule files from `rules/caveman-activate.md`, prepending agent-specific frontmatter (Cursor needs `alwaysApply: true`, Windsurf needs `trigger: always_on`)
-4. Commits and pushes with `[skip ci]` to avoid loops
+2. Copies `caveman-compress/SKILL.md` into `plugins/caveman/skills/compress/SKILL.md`, patching `name:` to `compress` and rewriting the script-location instructions for plugin context. Copies `caveman-compress/scripts/` verbatim.
+3. Rebuilds `caveman.skill` as a ZIP of `skills/caveman/`
+4. Rebuilds all agent rule files from `rules/caveman-activate.md`, prepending agent-specific frontmatter (Cursor needs `alwaysApply: true`, Windsurf needs `trigger: always_on`)
+5. Commits and pushes with `[skip ci]` to avoid loops
 
 CI bot commits as `github-actions[bot]`. After PR merge, wait for workflow before declaring release complete.
 
@@ -93,7 +136,7 @@ Silent-fails on all filesystem errors — never blocks session start.
 ### `hooks/caveman-mode-tracker.js` — UserPromptSubmit hook
 
 Reads JSON from stdin. Checks if prompt starts with `/caveman`. If yes, writes mode to flag file:
-- `/caveman` → configured default (see `caveman-config.js`, defaults to `full`)
+- `/caveman` → configured default (see `hooks/caveman-config.js`, defaults to `full`. Resolution order: `CAVEMAN_DEFAULT_MODE` env var → `$XDG_CONFIG_HOME/caveman/config.json` → `~/.config/caveman/config.json` (macOS/Linux) or `%APPDATA%\caveman\config.json` (Windows) → `full`. Valid modes: off, lite, full, ultra, wenyan-lite, wenyan, wenyan-full, wenyan-ultra, commit, review, compress.)
 - `/caveman lite` → `lite`
 - `/caveman ultra` → `ultra`
 - `/caveman wenyan` or `/caveman wenyan-full` → `wenyan`
@@ -142,6 +185,10 @@ Sub-skill in `caveman-compress/SKILL.md`. Takes file path, compresses prose to c
 ### caveman-commit / caveman-review
 
 Independent skills in `skills/caveman-commit/SKILL.md` and `skills/caveman-review/SKILL.md`. Both have own `description` and `name` frontmatter so they load independently. caveman-commit: Conventional Commits, ≤50 char subject. caveman-review: one-line comments in `L<line>: <severity> <problem>. <fix>.` format.
+
+### Claude Code slash commands
+
+`commands/*.toml` register slash commands for Claude Code: `caveman.toml`, `caveman-commit.toml`, `caveman-review.toml`. Each is a single TOML record with `description` + `prompt`. Adding a new slash command = new `.toml` file here; no other wiring.
 
 ---
 
@@ -193,7 +240,10 @@ To reproduce: `uv run python benchmarks/run.py` (needs `ANTHROPIC_API_KEY` in `.
 
 - Edit `skills/caveman/SKILL.md` for behavior changes. Never edit synced copies.
 - Edit `rules/caveman-activate.md` for auto-activation rule changes. Never edit agent-specific rule copies.
+- Edit `caveman-compress/SKILL.md` and `caveman-compress/scripts/` for compress changes. CI mirrors into `plugins/caveman/skills/compress/`.
+- `CLAUDE.md` itself is the compressed view of `CLAUDE.original.md` (via caveman-compress convention). Edit `CLAUDE.original.md` for substantive changes; keep `CLAUDE.md` in sync — Claude reads `CLAUDE.md` each session.
 - README most important file for user-facing impact. Optimize for non-technical readers. Preserve caveman voice.
 - Benchmark and eval numbers must be real. Never fabricate or estimate.
 - CI workflow commits back to main after merge. Account for when checking branch state.
 - Hook files must silent-fail on all filesystem errors. Never let hook crash block session start.
+- Before opening a PR that touches synced files, run `python3 tests/verify_repo.py` — catches drift between sources and their generated copies.
